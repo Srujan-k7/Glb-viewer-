@@ -14,6 +14,7 @@ as $$
   select auth.uid() = 'cf24ba8c-e71a-42ae-8964-03c6795adb6d'::uuid
 $$;
 
+
 -- 2. Tables -----------------------------------------------------------------------
 create table if not exists public.models (
   id             uuid primary key default gen_random_uuid(),

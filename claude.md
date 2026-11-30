@@ -26,13 +26,14 @@ turntable, performance stats, and a demo-reel video player.
 
 ```
 index.html       home: model list (cards → viewer.html?model=<id>), demo reel button + <dialog>
-src/gallery.js   fetches models + latest reel, renders cards; src/gallery.css its styles
+src/gallery.js   fetches models (+ loadReels()), renders cards; src/gallery.css its styles
 viewer.html      full-screen #viewer, top bar with back link to /, side panel (#panel), reel <dialog>
 src/main.js      scene, loaders, view modes, lighting/background/turntable wiring, render loop
 src/lighting.js  PRESETS, lightDirection(), createEnvironmentCache() (PMREM env per preset)
-src/reel.js      demo reel dialog: loadReel(url, name) sets the video, openReel() shows it
-src/style.css    design tokens on :root (tungsten accent --key), layout, panel, dialog
-admin.html       admin page (noindex): sign-in, models list/upload/delete, reel replace
+src/reel.js      demo reel playlist dialog: loadReels() fetches all reels, fills the dialog, wires #reelBtn
+src/reel.css     reel dialog + playlist styles (shared by both public pages)
+src/style.css    design tokens on :root (tungsten accent --key), layout, panel
+admin.html       admin page (noindex): sign-in, models list/upload/delete, reels list/upload/delete
 src/admin.js     admin logic; checks admin via rpc('is_admin'), upload → insert row (removes file if insert fails)
 src/admin.css    admin styles (same tokens as style.css)
 src/supabase.js  shared client, bucket names, MAX_UPLOAD_MB (50), publicUrl()
@@ -46,7 +47,7 @@ vite.config.js   multi-page build inputs
 1. **Git lives in this folder only.** The parent `~/Documents/Projects` is a separate repo
    with unrelated projects — never commit from there.
 2. **One loading entry point:** every model goes through `loadModel(url, fileSize, name)`,
-   every reel through `loadReel(url, name)`. Both get Supabase public URLs from
+   the reel list through `loadReels()` in `reel.js`. Models get their Supabase public URL from
    `loadContent()` in `main.js` — don't add a second loading path.
 3. **Always dispose.** Any new GPU resource (geometry, material, texture, skeleton,
    override material) must be released in `clearModel()`.
@@ -62,7 +63,7 @@ vite.config.js   multi-page build inputs
 
 - **Pages:** `/` lists models (no three.js loaded). Clicking a card opens
   `viewer.html?model=<id>` — that URL is the share link. The viewer's `loadContent()` fetches
-  that one row + the latest reel; no `?model` → redirect to `/`; unknown id → "Model not found"
+  that one row + the reels; no `?model` → redirect to `/`; unknown id → "Model not found"
   via `showEmpty()` (`#drop`). Cards show `thumbnail_path` from the `thumbnails` bucket, or a cube icon if none / it fails to load.
 - **Loading:** `.glb` only, ≤ 50 MB (bucket limit). Draco, meshopt and KTX2 supported. A load
   counter (`loadId`) ensures only the latest load is shown; stale results are disposed.
@@ -94,8 +95,11 @@ vite.config.js   multi-page build inputs
 - **Turntable:** `controls.autoRotate`, updated with `controls.update(dt)`.
 - **Panel:** open by default on desktop (view offset keeps the model centred beside it),
   bottom sheet closed by default at ≤ 760 px.
-- **Demo reel:** latest `reels` row, MP4/WebM/MOV ≤ 50 MB, in a `<dialog>`. Reel button hidden
-  when there's no reel. Uploading a new reel in admin deletes the old rows and files.
+- **Demo reels:** every `reels` row, oldest first, MP4/WebM/MOV ≤ 50 MB each, in one `<dialog>`.
+  With 2+ reels a numbered playlist shows under the player and each video plays on into the
+  next. Reel button hidden when there are none. Admin uploads several files at once (all are
+  checked before any upload, then uploaded one by one) and deletes reels individually (row first,
+  then file).
 - **Admin:** sign-in → `rpc('is_admin')` decides dashboard vs "No admin access". Upload =
   thumbnail (rendered from the local file; failure doesn't block) → model upload → row insert;
   uploaded files are removed if a later step fails. Delete = row first, then model + thumbnail.
@@ -116,7 +120,7 @@ vite.config.js   multi-page build inputs
 - [ ] Animated model plays; switching models stops it
 - [ ] Each lighting preset changes light, reflections and backdrop; dial moves the shadow
 - [ ] Gradient / Solid / Environment backgrounds work, also with the wireframe overlay
-- [ ] Reel: plays on the public site; replacing it in admin removes the old one; no reel → button hidden
+- [ ] Reels: multi-file upload in admin; playlist plays on both public pages and advances on end; delete removes row + file; no reels → button hidden
 - [ ] Upload makes a thumbnail that matches the viewer; "Make thumbnail" works on older models; delete removes it
 - [ ] Panel toggles; phone width shows a bottom sheet
 - [ ] Resize doesn't stretch; `npm run build && npm run preview` works

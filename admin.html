@@ -62,14 +62,22 @@
       </section>
 
       <section class="card">
-        <div class="card-head"><h1>Demo reel</h1></div>
-        <div id="reelCurrent"></div>
+        <div class="card-head">
+          <h1>Demo reels</h1>
+          <span class="muted" id="reelCount"></span>
+        </div>
         <form class="upload" id="reelForm">
-          <input type="file" id="reelFile" accept="video/mp4,video/webm,video/quicktime,.mp4,.m4v,.webm,.mov" required />
-          <button class="btn primary" type="submit">Upload reel</button>
+          <input type="file" id="reelFile" accept="video/mp4,video/webm,video/quicktime,.mp4,.m4v,.webm,.mov" multiple required />
+          <button class="btn primary" type="submit">Upload reels</button>
         </form>
-        <p class="hint">MP4, WebM or MOV, up to 50 MB. Uploading replaces the current reel.</p>
+        <p class="hint">MP4, WebM or MOV, up to 50 MB each. Select several files to add them all at once.
+          The site plays them in upload order.</p>
         <p class="status" id="reelStatus" role="status"></p>
+        <div class="preview" id="reelPreview" hidden>
+          <video id="reelPreviewVideo" controls playsinline preload="metadata"></video>
+          <p class="meta" id="reelPreviewMeta"></p>
+        </div>
+        <ul class="list" id="reelList"></ul>
       </section>
     </div>
   </main>

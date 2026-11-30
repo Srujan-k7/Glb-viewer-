@@ -1,12 +1,11 @@
 // Home page: the list of published models. Each card opens the viewer at viewer.html?model=<id>.
 import './gallery.css';
-import { supabase, isConfigured, publicUrl, REELS_BUCKET, THUMBS_BUCKET } from './supabase.js';
-import { loadReel, openReel } from './reel.js';
+import { supabase, isConfigured, publicUrl, THUMBS_BUCKET } from './supabase.js';
+import { loadReels } from './reel.js';
 
 const grid = document.getElementById('grid');
 const stateEl = document.getElementById('state');
 const countEl = document.getElementById('count');
-const reelBtn = document.getElementById('reelBtn');
 
 function showState(message) {
   stateEl.textContent = message;
@@ -74,17 +73,10 @@ function card(model) {
 async function load() {
   if (!isConfigured) return showState('This site isn’t configured yet.');
 
-  const [modelsRes, reelRes] = await Promise.all([
+  const [modelsRes] = await Promise.all([
     supabase.from('models').select('id, name, size_bytes, created_at, thumbnail_path').order('created_at', { ascending: false }),
-    supabase.from('reels').select('name, path').order('created_at', { ascending: false }).limit(1),
+    loadReels(),
   ]);
-
-  const reel = reelRes.data?.[0];
-  if (reelRes.error) console.error(reelRes.error);
-  if (reel) {
-    loadReel(publicUrl(REELS_BUCKET, reel.path), reel.name);
-    reelBtn.hidden = false;
-  }
 
   if (modelsRes.error) {
     console.error(modelsRes.error);
@@ -98,5 +90,4 @@ async function load() {
   grid.replaceChildren(...models.map(card));
 }
 
-reelBtn.addEventListener('click', openReel);
 load();

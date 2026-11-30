@@ -129,9 +129,22 @@ input[type='email'], input[type='password'], input[type='text'] {
 .list .meta { color: var(--muted); font-size: 12px; }
 .list .empty { color: var(--muted); justify-content: center; }
 
-#reelCurrent { margin-bottom: 14px; }
-#reelCurrent video { width: 100%; max-height: 320px; border-radius: 10px; background: #000; display: block; }
-#reelCurrent .meta { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.list .num {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#reelPreview { margin-top: 14px; }
+#reelPreview video { width: 100%; max-height: 320px; border-radius: 10px; background: #000; display: block; }
+#reelPreview .meta { color: var(--muted); font-size: 12px; margin-top: 6px; }
 
 @media (max-width: 560px) {
   .who { display: none; }

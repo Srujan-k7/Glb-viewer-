@@ -6,8 +6,8 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { PRESETS, lightDirection, createEnvironmentCache } from './lighting.js';
-import { loadReel, openReel } from './reel.js';
-import { supabase, isConfigured, publicUrl, MODELS_BUCKET, REELS_BUCKET } from './supabase.js';
+import { loadReels } from './reel.js';
+import { supabase, isConfigured, publicUrl, MODELS_BUCKET } from './supabase.js';
 
 const MOBILE_QUERY = window.matchMedia('(max-width: 760px)');
 
@@ -548,8 +548,6 @@ function setPanel(open) {
 }
 panelBtn.addEventListener('click', () => setPanel(panel.classList.contains('closed')));
 
-$('reelBtn').addEventListener('click', openReel);
-
 // The public site is view-only: stop the browser opening files dropped on the page.
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => e.preventDefault());
@@ -642,18 +640,11 @@ async function loadContent() {
   }
 
   loadingEl.style.display = 'block';
-  const [modelRes, reelRes] = await Promise.all([
+  const [modelRes] = await Promise.all([
     supabase.from('models').select('name, path, size_bytes').eq('id', id).maybeSingle(),
-    supabase.from('reels').select('name, path').order('created_at', { ascending: false }).limit(1),
+    loadReels(),
   ]);
   loadingEl.style.display = 'none';
-
-  if (reelRes.error) console.error(reelRes.error);
-  const reel = reelRes.data?.[0];
-  if (reel) {
-    loadReel(publicUrl(REELS_BUCKET, reel.path), reel.name);
-    $('reelBtn').hidden = false;
-  }
 
   const entry = modelRes.data;
   if (!entry) {

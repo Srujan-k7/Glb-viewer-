@@ -44,6 +44,7 @@ async function onSession(session) {
 
   $('who').textContent = user?.email ?? '';
   $('signOut').hidden = !user;
+  hidePreview(); // don't keep a reel playing behind another view
   if (!user) return show('loginView');
 
   // Ask the database, not the browser, whether this user is the admin.
@@ -53,7 +54,7 @@ async function onSession(session) {
 
   show('dashView');
   refreshModels();
-  refreshReel();
+  refreshReels();
 }
 
 $('loginForm').addEventListener('submit', async (e) => {
@@ -277,87 +278,156 @@ async function remakeThumbnail(model, button) {
   }
 }
 
-// ---------- Demo reel ----------
+// ---------- Demo reels ----------
+// Any number of reels; the public site plays them in upload order (oldest first).
 
 const REEL_TYPES = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+const reelPreview = $('reelPreview');
+const reelPreviewVideo = $('reelPreviewVideo');
+let previewId = null; // id of the reel in the preview player
 
-async function refreshReel() {
-  const box = $('reelCurrent');
+function hidePreview() {
+  reelPreviewVideo.pause();
+  reelPreviewVideo.removeAttribute('src');
+  reelPreviewVideo.load(); // stop downloading the old video
+  reelPreview.hidden = true;
+  previewId = null;
+}
+
+function previewReel(reel) {
+  previewId = reel.id;
+  reelPreviewVideo.src = publicUrl(REELS_BUCKET, reel.path);
+  $('reelPreviewMeta').textContent = reel.name;
+  reelPreview.hidden = false;
+  reelPreviewVideo.play().catch(() => {});
+}
+
+async function refreshReels() {
+  const list = $('reelList');
   const { data, error } = await supabase
     .from('reels')
     .select('id, name, path, size_bytes, created_at')
-    .order('created_at', { ascending: false })
-    .limit(1);
+    .order('created_at', { ascending: true });
 
-  box.replaceChildren();
-  if (error) return setStatus($('reelStatus'), `Couldn’t load reel: ${error.message}`, 'error');
+  list.replaceChildren();
+  if (error) return setStatus($('reelStatus'), `Couldn’t load reels: ${error.message}`, 'error');
 
-  const reel = data[0];
-  if (!reel) {
-    const p = document.createElement('p');
-    p.className = 'muted';
-    p.textContent = 'No demo reel yet.';
-    return box.append(p);
+  $('reelCount').textContent = `${data.length} ${data.length === 1 ? 'reel' : 'reels'}`;
+  if (previewId && !data.some((r) => r.id === previewId)) hidePreview();
+  if (!data.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'No demo reels yet. Upload one or more videos above.';
+    list.append(li);
+    return;
   }
-  const video = document.createElement('video');
-  video.src = publicUrl(REELS_BUCKET, reel.path);
-  video.controls = true;
-  video.preload = 'metadata';
-  video.playsInline = true;
-  const meta = document.createElement('p');
+  data.forEach((reel, i) => list.append(reelRow(reel, i + 1)));
+}
+
+function reelRow(reel, number) {
+  const li = document.createElement('li');
+
+  const num = document.createElement('span');
+  num.className = 'num';
+  num.textContent = number;
+
+  const info = document.createElement('div');
+  info.className = 'info';
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = reel.name;
+  const meta = document.createElement('div');
   meta.className = 'meta';
-  meta.textContent = `${reel.name} · ${formatSize(reel.size_bytes)} · ${formatDate(reel.created_at)}`;
-  box.append(video, meta);
+  meta.textContent = `${formatSize(reel.size_bytes)} · ${formatDate(reel.created_at)}`;
+  info.append(name, meta);
+
+  const play = document.createElement('button');
+  play.className = 'btn';
+  play.textContent = 'Play';
+  play.addEventListener('click', () => previewReel(reel));
+
+  const del = document.createElement('button');
+  del.className = 'btn danger';
+  del.textContent = 'Delete';
+  del.addEventListener('click', () => deleteReel(reel, del));
+
+  li.append(num, info, play, del);
+  return li;
+}
+
+/** Uploads one video and adds its row. Removes the file again if the row is rejected. */
+async function uploadReel(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  const path = `${crypto.randomUUID()}.${ext}`;
+  const name = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 120) || 'Demo reel';
+
+  const up = await supabase.storage
+    .from(REELS_BUCKET)
+    .upload(path, file, { contentType: REEL_TYPES[ext], upsert: false });
+  if (up.error) throw up.error;
+
+  const row = await supabase.from('reels').insert({ name, path, size_bytes: file.size });
+  if (row.error) {
+    await removeQuietly(REELS_BUCKET, path);
+    throw row.error;
+  }
 }
 
 $('reelForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const form = e.currentTarget;
   const status = $('reelStatus');
-  const file = $('reelFile').files[0];
-  if (!file) return;
+  const files = [...$('reelFile').files];
+  if (!files.length) return;
 
-  const ext = file.name.split('.').pop().toLowerCase();
-  const contentType = REEL_TYPES[ext];
-  if (!contentType) return setStatus(status, 'Choose an MP4, WebM or MOV video.', 'error');
-  if (file.size > MAX_UPLOAD_MB * 1048576) {
-    return setStatus(status, `Video is larger than ${MAX_UPLOAD_MB} MB. Export a smaller version.`, 'error');
+  // Check every file before uploading any, so a bad pick doesn't leave a half-done batch.
+  for (const file of files) {
+    if (!REEL_TYPES[file.name.split('.').pop().toLowerCase()]) {
+      return setStatus(status, `“${file.name}” isn’t an MP4, WebM or MOV video.`, 'error');
+    }
+    if (file.size > MAX_UPLOAD_MB * 1048576) {
+      return setStatus(status, `“${file.name}” is larger than ${MAX_UPLOAD_MB} MB. Export a smaller version.`, 'error');
+    }
   }
-
-  const name = file.name.replace(/\.[^.]+$/, '');
-  const path = `${crypto.randomUUID()}.${ext}`;
 
   busy(form, true);
-  setStatus(status, `Uploading ${file.name} (${formatSize(file.size)})…`);
+  let done = 0;
   try {
-    const { data: old, error: oldErr } = await supabase.from('reels').select('id, path');
-    if (oldErr) throw oldErr;
-
-    const up = await supabase.storage.from(REELS_BUCKET).upload(path, file, { contentType, upsert: false });
-    if (up.error) throw up.error;
-
-    const row = await supabase.from('reels').insert({ name, path, size_bytes: file.size });
-    if (row.error) {
-      await supabase.storage.from(REELS_BUCKET).remove([path]);
-      throw row.error;
+    for (const file of files) {
+      const counter = files.length > 1 ? `${done + 1} of ${files.length}: ` : '';
+      setStatus(status, `Uploading ${counter}${file.name} (${formatSize(file.size)})…`);
+      await uploadReel(file);
+      done++;
     }
-
-    // New reel is live; now clean up the previous one(s).
-    if (old.length) {
-      await supabase.from('reels').delete().in('id', old.map((r) => r.id));
-      await supabase.storage.from(REELS_BUCKET).remove(old.map((r) => r.path));
-    }
-
     form.reset();
-    setStatus(status, `Reel replaced with “${name}”.`, 'ok');
-    refreshReel();
+    setStatus(status, done === 1 ? 'Reel added.' : `${done} reels added.`, 'ok');
   } catch (err) {
     console.error(err);
-    setStatus(status, `Upload failed: ${err.message}`, 'error');
+    const failed = files[done].name;
+    const before = done ? `${done} of ${files.length} uploaded. ` : '';
+    setStatus(status, `${before}“${failed}” failed: ${err.message}`, 'error');
   } finally {
     busy(form, false);
+    if (done) refreshReels();
   }
 });
+
+async function deleteReel(reel, button) {
+  if (!confirm(`Delete “${reel.name}”? This can’t be undone.`)) return;
+  const status = $('reelStatus');
+  button.disabled = true;
+
+  // Row first (as for models): a leftover file is harmless, a row without its file is not.
+  const row = await supabase.from('reels').delete().eq('id', reel.id).select('id');
+  if (row.error || !row.data.length) {
+    button.disabled = false;
+    return setStatus(status, `Delete failed: ${row.error?.message ?? 'not allowed'}`, 'error');
+  }
+  await removeQuietly(REELS_BUCKET, reel.path);
+
+  setStatus(status, `Deleted “${reel.name}”.`, 'ok');
+  refreshReels();
+}
 
 // ---------- Start ----------
 

@@ -733,7 +733,7 @@ async function loadContent() {
     showEmpty('Model not found', 'It may have been removed. Go back to see all models.');
     return;
   }
-  document.title = `${entry.name} · GLB Viewer`;
+  document.title = `${entry.name} · Dithesh`;
   const edgesUrl = entry.topology_path ? publicUrl(MODELS_BUCKET, entry.topology_path) : null;
   loadModel(publicUrl(MODELS_BUCKET, entry.path), entry.size_bytes, entry.name, edgesUrl);
 }

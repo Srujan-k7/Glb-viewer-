@@ -3,6 +3,8 @@
 Portfolio viewer for `.glb` 3D models (audience: interviewers). Switchable view modes
 (Textured, Wireframe, Clay, Normals), lighting presets + light controls, backgrounds,
 turntable, performance stats, and a demo-reel video player.
+How the pieces fit together (system diagram, data model, security, flows, design decisions):
+[`ARCHITECTURE.md`](ARCHITECTURE.md) — keep it in sync when the architecture changes.
 
 - **Stack:** Vite 8 (vanilla JS, no framework, multi-page: `index.html` list, `viewer.html` 3D view, `admin.html`) + three.js r187
   + `@supabase/supabase-js` (pinned exact).
@@ -42,6 +44,8 @@ src/edgeLoops.js admin-only makeEdgeFile(objFile, gltf): .obj → aligned lines-
 src/objEdges.js  parseObjEdges(text): unique polygon edges + quad/tri/n-gon counts (pure; runs in objEdges.worker.js)
 supabase/setup.sql  tables, RLS, buckets, storage policies; admin UUID lives only in is_admin()
 vite.config.js   multi-page build inputs
+.claude/skills/  implement-feature (how to plan, build, check and hand over a change: follow it for
+                 every feature) and test-locally (browser tests against scripts/mock_supabase.py)
 ```
 
 ## Rules

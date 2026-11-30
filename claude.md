@@ -37,7 +37,9 @@ admin.html       admin page (noindex): sign-in, models list/upload/delete, reels
 src/admin.js     admin logic; checks admin via rpc('is_admin'), upload → insert row (removes file if insert fails)
 src/admin.css    admin styles (same tokens as style.css)
 src/supabase.js  shared client, bucket names, MAX_UPLOAD_MB (50), publicUrl()
-src/thumbnail.js admin-only renderThumbnail(url) → 800×600 WebP (Studio preset, fixed 3/4 view)
+src/thumbnail.js admin-only loadGltf(url) / renderThumbnail(gltf) → 800×600 WebP (Studio preset, fixed 3/4 view) / disposeGltf()
+src/edgeLoops.js admin-only makeEdgeFile(objFile, gltf): .obj → aligned lines-only "<uuid>.edges.glb"
+src/objEdges.js  parseObjEdges(text): unique polygon edges + quad/tri/n-gon counts (pure; runs in objEdges.worker.js)
 supabase/setup.sql  tables, RLS, buckets, storage policies; admin UUID lives only in is_admin()
 vite.config.js   multi-page build inputs
 ```
@@ -46,7 +48,7 @@ vite.config.js   multi-page build inputs
 
 1. **Git lives in this folder only.** The parent `~/Documents/Projects` is a separate repo
    with unrelated projects — never commit from there.
-2. **One loading entry point:** every model goes through `loadModel(url, fileSize, name)`,
+2. **One loading entry point:** every model goes through `loadModel(url, fileSize, name, edgesUrl)`,
    the reel list through `loadReels()` in `reel.js`. Models get their Supabase public URL from
    `loadContent()` in `main.js` — don't add a second loading path.
 3. **Always dispose.** Any new GPU resource (geometry, material, texture, skeleton,
@@ -77,6 +79,13 @@ vite.config.js   multi-page build inputs
     (grid/ground/background hidden, shadow map not redrawn, `autoClear` off). `wireOverlay` pulls
     lines towards the camera in the vertex shader so back-facing lines stay hidden.
   - `renderer.info.autoReset` is off and reset once per frame, so perf stats include both passes.
+  - **Edge loops:** if the row has `topology_path`, `loadModel()` also loads that edges file and
+    `setModel()` adds its lines as `edgeLines` (child of the model, shared `edgeMaterial`, same
+    pull-towards-camera shader). Then Wireframe shows `edgeLines` instead of triangles: alone, meshes
+    get the invisible `shadowOnly` material (keeps the ground shadow, back edges visible); over a
+    surface, lines draw in the main pass and the overlay pass is skipped. Animated models ignore the
+    edges file (an .obj can't follow the animation). Perf panel adds quad/tri/n-gon and edge counts
+    (from the file's extras). A failed edges load falls back to the triangle wireframe.
 - **Overrides** keep the original `side`. Clay keeps alpha cut-outs by replacing
   `#include <map_fragment>` with an alpha-only sample (`ALPHA_ONLY_MAP`).
 - **No local files on the public site:** no upload button or drag & drop; `window` handlers stop
@@ -105,6 +114,13 @@ vite.config.js   multi-page build inputs
   uploaded files are removed if a later step fails. Delete = row first, then model + thumbnail.
   "Make/Redo thumbnail" renders from the public URL, updates `thumbnail_path`, removes the old image.
   `thumbnail.js` keeps one hidden renderer for the page's lifetime; its own GLTFLoader is admin-only.
+  Upload reads the local .glb once: optional .obj → edges file first (needs the model's original
+  placement), then thumbnail (moves the model). Nothing is uploaded until both succeed.
+- **Edge loops (.obj):** read in a worker; edges keyed by position index (UV seams don't double).
+  Aligned to the .glb by trying Y-up/Z-up × 4 turns, uniform scale + offset from bounding boxes, then
+  scoring the mean distance from sampled OBJ vertices to the nearest .glb vertex (grid lookup);
+  > 0.5 % of the model size → rejected as "doesn't line up". All-triangle OBJs are rejected
+  (nothing gained). The .obj itself is never uploaded. Per model: Add / Replace / Remove .obj.
   Tables need explicit GRANTs (new Supabase projects don't add them) — see `setup.sql`.
 
 ## Testing checklist
@@ -122,6 +138,8 @@ vite.config.js   multi-page build inputs
 - [ ] Gradient / Solid / Environment backgrounds work, also with the wireframe overlay
 - [ ] Reels: multi-file upload in admin; playlist plays on both public pages and advances on end; delete removes row + file; no reels → button hidden
 - [ ] Upload makes a thumbnail that matches the viewer; "Make thumbnail" works on older models; delete removes it
+- [ ] Edge loops: .obj with the .glb (or Add .obj later) shows quads in Wireframe alone and over each surface;
+  Z-up / cm / turned OBJs line up; triangulated or different-shape OBJ rejected; Remove .obj → triangles again
 - [ ] Panel toggles; phone width shows a bottom sheet
 - [ ] Resize doesn't stretch; `npm run build && npm run preview` works
 

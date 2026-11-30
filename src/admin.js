@@ -1,4 +1,4 @@
-// Admin page: sign in, upload/delete models, replace the demo reel.
+// Admin page: sign in, upload/delete models (with optional .obj edge loops), manage demo reels.
 // This page only offers the UI. What a user may actually do is enforced by
 // Row Level Security and storage policies in Supabase (supabase/setup.sql).
 import './admin.css';
@@ -6,7 +6,8 @@ import {
   supabase, isConfigured, publicUrl,
   MAX_UPLOAD_MB, MODELS_BUCKET, REELS_BUCKET, THUMBS_BUCKET,
 } from './supabase.js';
-import { renderThumbnail } from './thumbnail.js';
+import { loadGltf, disposeGltf, renderThumbnail } from './thumbnail.js';
+import { makeEdgeFile, describeTopology, MAX_OBJ_MB } from './edgeLoops.js';
 
 const $ = (id) => document.getElementById(id);
 const views = ['configView', 'loginView', 'deniedView', 'dashView'];
@@ -88,7 +89,7 @@ async function refreshModels() {
   const list = $('modelList');
   const { data, error } = await supabase
     .from('models')
-    .select('id, name, path, size_bytes, created_at, thumbnail_path')
+    .select('id, name, path, size_bytes, created_at, thumbnail_path, topology_path')
     .order('created_at', { ascending: false });
 
   list.replaceChildren();
@@ -114,16 +115,19 @@ async function removeQuietly(bucket, path) {
   if (error) console.warn(`Couldn’t remove ${bucket}/${path}`, error);
 }
 
-/** Renders the model at `modelUrl`, uploads the image and returns its storage path. */
-async function uploadThumbnail(modelUrl) {
-  const blob = await renderThumbnail(modelUrl);
-  const path = `${crypto.randomUUID()}.${blob.type === 'image/webp' ? 'webp' : 'png'}`;
-  const up = await supabase.storage
-    .from(THUMBS_BUCKET)
-    .upload(path, blob, { contentType: blob.type, upsert: false });
+/** Uploads `body` under a new random name and returns the storage path. */
+async function uploadNew(bucket, extension, body, contentType) {
+  const path = `${crypto.randomUUID()}.${extension}`;
+  const up = await supabase.storage.from(bucket).upload(path, body, { contentType, upsert: false });
   if (up.error) throw up.error;
   return path;
 }
+
+const uploadThumbnail = (blob) =>
+  uploadNew(THUMBS_BUCKET, blob.type === 'image/webp' ? 'webp' : 'png', blob, blob.type);
+
+// Edges files live next to the models (same bucket, same type) as <uuid>.edges.glb.
+const uploadEdges = (blob) => uploadNew(MODELS_BUCKET, 'edges.glb', blob, 'model/gltf-binary');
 
 function modelRow(model) {
   const li = document.createElement('li');
@@ -146,6 +150,12 @@ function modelRow(model) {
   const meta = document.createElement('div');
   meta.className = 'meta';
   meta.textContent = `${formatSize(model.size_bytes)} · ${formatDate(model.created_at)}`;
+  if (model.topology_path) {
+    const tag = document.createElement('span');
+    tag.className = 'edge-tag';
+    tag.textContent = 'Edge loops';
+    meta.append(' · ', tag);
+  }
   info.append(name, meta);
 
   const open = document.createElement('a');
@@ -160,13 +170,45 @@ function modelRow(model) {
   remake.textContent = model.thumbnail_path ? 'Redo thumbnail' : 'Make thumbnail';
   remake.addEventListener('click', () => remakeThumbnail(model, remake));
 
+  // Edge loops: pick an .obj for this model (add or replace), or remove the current one.
+  const objInput = document.createElement('input');
+  objInput.type = 'file';
+  objInput.accept = '.obj';
+  objInput.hidden = true;
+  const edges = document.createElement('button');
+  edges.className = 'btn';
+  edges.textContent = model.topology_path ? 'Replace .obj' : 'Add .obj';
+  edges.title = 'Edge loops: an .obj of this model shows its real quads in Wireframe';
+  edges.addEventListener('click', () => objInput.click());
+  objInput.addEventListener('change', () => {
+    const objFile = objInput.files[0];
+    objInput.value = '';
+    if (objFile) attachEdges(model, objFile, edges);
+  });
+  const buttons = [open, remake, edges, objInput];
+  if (model.topology_path) {
+    const removeEdges = document.createElement('button');
+    removeEdges.className = 'btn';
+    removeEdges.textContent = 'Remove .obj';
+    removeEdges.addEventListener('click', () => detachEdges(model, removeEdges));
+    buttons.push(removeEdges);
+  }
+
   const del = document.createElement('button');
   del.className = 'btn danger';
   del.textContent = 'Delete';
   del.addEventListener('click', () => deleteModel(model, del));
 
-  li.append(thumb, info, open, remake, del);
+  const actions = document.createElement('div');
+  actions.className = 'row-actions';
+  actions.append(...buttons, del);
+  li.append(thumb, info, actions);
   return li;
+}
+
+/** Status line after an upload: what was added, plus anything the admin should know. */
+function report(status, summary, notes) {
+  setStatus(status, [summary, ...notes].join(' '), notes.length ? 'warn' : 'ok');
 }
 
 $('modelForm').addEventListener('submit', async (e) => {
@@ -174,6 +216,7 @@ $('modelForm').addEventListener('submit', async (e) => {
   const form = e.currentTarget;
   const status = $('modelStatus');
   const file = $('modelFile').files[0];
+  const objFile = $('objFile').files[0] ?? null;
   if (!file) return;
 
   if (!file.name.toLowerCase().endsWith('.glb') || !(await isGlb(file))) {
@@ -182,49 +225,82 @@ $('modelForm').addEventListener('submit', async (e) => {
   if (file.size > MAX_UPLOAD_MB * 1048576) {
     return setStatus(status, `File is larger than ${MAX_UPLOAD_MB} MB.`, 'error');
   }
+  if (objFile && !objFile.name.toLowerCase().endsWith('.obj')) {
+    return setStatus(status, 'The edge loops file must be an .obj.', 'error');
+  }
+  if (objFile && objFile.size > MAX_OBJ_MB * 1048576) {
+    return setStatus(status, `The .obj is larger than ${MAX_OBJ_MB} MB.`, 'error');
+  }
 
   const name = $('modelName').value.trim() || file.name.replace(/\.glb$/i, '');
-  const path = `${crypto.randomUUID()}.glb`;
 
   busy(form, true);
   // Paths of files uploaded so far, so a later failure can clean them up.
   let modelPath = null;
   let thumbPath = null;
+  let edgesPath = null;
   try {
-    // Thumbnail first, from the local file. A failed thumbnail doesn't block the upload.
-    setStatus(status, 'Making thumbnail…');
+    // Everything that reads the local file happens before any upload, so a bad .obj
+    // stops here with nothing to clean up. Edge loops need the model's original placement,
+    // so they come before the thumbnail (which moves the model).
+    let edges = null;
+    let thumbBlob = null;
     const localUrl = URL.createObjectURL(file);
+    let gltf = null;
     try {
-      thumbPath = await uploadThumbnail(localUrl);
-    } catch (err) {
-      console.warn('Thumbnail failed', err);
+      setStatus(status, 'Opening the model…');
+      gltf = await loadGltf(localUrl).catch((err) => {
+        throw new Error(`the .glb couldn’t be opened (${err.message})`);
+      });
+      if (objFile) {
+        setStatus(status, `Reading edge loops from ${objFile.name}…`);
+        edges = await makeEdgeFile(objFile, gltf);
+      }
+      setStatus(status, 'Making thumbnail…');
+      try {
+        thumbBlob = await renderThumbnail(gltf); // a failed thumbnail doesn't block the upload
+      } catch (err) {
+        console.warn('Thumbnail failed', err);
+      }
     } finally {
+      disposeGltf(gltf);
       URL.revokeObjectURL(localUrl);
     }
 
-    setStatus(status, `Uploading ${file.name} (${formatSize(file.size)})…`);
-    const up = await supabase.storage
-      .from(MODELS_BUCKET)
-      .upload(path, file, { contentType: 'model/gltf-binary', upsert: false });
-    if (up.error) throw up.error;
-    modelPath = path;
+    if (thumbBlob) {
+      try {
+        thumbPath = await uploadThumbnail(thumbBlob);
+      } catch (err) {
+        console.warn('Thumbnail upload failed', err);
+      }
+    }
 
-    const row = await supabase
-      .from('models')
-      .insert({ name, path, size_bytes: file.size, thumbnail_path: thumbPath });
+    setStatus(status, `Uploading ${file.name} (${formatSize(file.size)})…`);
+    modelPath = await uploadNew(MODELS_BUCKET, 'glb', file, 'model/gltf-binary');
+    if (edges) edgesPath = await uploadEdges(edges.blob);
+
+    const row = await supabase.from('models').insert({
+      name,
+      path: modelPath,
+      size_bytes: file.size,
+      thumbnail_path: thumbPath,
+      topology_path: edgesPath,
+    });
     if (row.error) throw row.error;
 
     form.reset();
-    setStatus(
-      status,
-      thumbPath ? `Uploaded “${name}”.` : `Uploaded “${name}”, but the thumbnail failed. Try “Make thumbnail”.`,
-      thumbPath ? 'ok' : 'error',
-    );
+    const notes = edges ? [...edges.notes] : [];
+    if (!thumbPath) notes.push('The thumbnail failed; try “Make thumbnail”.');
+    const summary = edges
+      ? `Uploaded “${name}” with edge loops (${describeTopology(edges.stats)}).`
+      : `Uploaded “${name}”.`;
+    report(status, summary, notes);
     refreshModels();
   } catch (err) {
     console.error(err);
     // Don't leave orphaned files behind if a later step was rejected.
     await removeQuietly(MODELS_BUCKET, modelPath);
+    await removeQuietly(MODELS_BUCKET, edgesPath);
     await removeQuietly(THUMBS_BUCKET, thumbPath);
     setStatus(status, `Upload failed: ${err.message}`, 'error');
   } finally {
@@ -245,10 +321,18 @@ async function deleteModel(model, button) {
     return setStatus(status, `Delete failed: ${row.error?.message ?? 'not allowed'}`, 'error');
   }
   await removeQuietly(MODELS_BUCKET, model.path);
+  await removeQuietly(MODELS_BUCKET, model.topology_path);
   await removeQuietly(THUMBS_BUCKET, model.thumbnail_path);
 
   setStatus(status, `Deleted “${model.name}”.`, 'ok');
   refreshModels();
+}
+
+/** Sets one storage-path column on a model; throws if RLS (or anything else) rejects it. */
+async function updateModel(id, changes) {
+  const row = await supabase.from('models').update(changes).eq('id', id).select('id');
+  if (row.error) throw row.error;
+  if (!row.data.length) throw new Error('not allowed to update this model');
 }
 
 /** For models uploaded before thumbnails existed, or to redo one: render from the public file. */
@@ -258,14 +342,15 @@ async function remakeThumbnail(model, button) {
   setStatus(status, `Making thumbnail for “${model.name}”…`);
   let newPath = null;
   try {
-    newPath = await uploadThumbnail(publicUrl(MODELS_BUCKET, model.path));
-    const row = await supabase
-      .from('models')
-      .update({ thumbnail_path: newPath })
-      .eq('id', model.id)
-      .select('id');
-    if (row.error) throw row.error;
-    if (!row.data.length) throw new Error('not allowed to update this model');
+    const gltf = await loadGltf(publicUrl(MODELS_BUCKET, model.path));
+    let blob;
+    try {
+      blob = await renderThumbnail(gltf);
+    } finally {
+      disposeGltf(gltf);
+    }
+    newPath = await uploadThumbnail(blob);
+    await updateModel(model.id, { thumbnail_path: newPath });
     newPath = null; // now owned by the row
     await removeQuietly(THUMBS_BUCKET, model.thumbnail_path);
     setStatus(status, `Thumbnail ready for “${model.name}”.`, 'ok');
@@ -274,6 +359,50 @@ async function remakeThumbnail(model, button) {
     console.error(err);
     await removeQuietly(THUMBS_BUCKET, newPath);
     setStatus(status, `Thumbnail failed: ${err.message}`, 'error');
+    button.disabled = false;
+  }
+}
+
+/** Adds (or replaces) a model's edge loops from an .obj, lined up with its published .glb. */
+async function attachEdges(model, objFile, button) {
+  const status = $('modelStatus');
+  button.disabled = true;
+  setStatus(status, `Reading edge loops for “${model.name}” from ${objFile.name}…`);
+  let newPath = null;
+  try {
+    const gltf = await loadGltf(publicUrl(MODELS_BUCKET, model.path));
+    let edges;
+    try {
+      edges = await makeEdgeFile(objFile, gltf);
+    } finally {
+      disposeGltf(gltf);
+    }
+    newPath = await uploadEdges(edges.blob);
+    await updateModel(model.id, { topology_path: newPath });
+    newPath = null; // now owned by the row
+    await removeQuietly(MODELS_BUCKET, model.topology_path);
+    report(status, `Edge loops added to “${model.name}” (${describeTopology(edges.stats)}).`, edges.notes);
+    refreshModels();
+  } catch (err) {
+    console.error(err);
+    await removeQuietly(MODELS_BUCKET, newPath);
+    setStatus(status, `Edge loops failed: ${err.message}`, 'error');
+    button.disabled = false;
+  }
+}
+
+async function detachEdges(model, button) {
+  if (!confirm(`Remove the edge loops from “${model.name}”? Wireframe goes back to triangle lines.`)) return;
+  const status = $('modelStatus');
+  button.disabled = true;
+  try {
+    await updateModel(model.id, { topology_path: null }); // row first, as for delete
+    await removeQuietly(MODELS_BUCKET, model.topology_path);
+    setStatus(status, `Removed the edge loops from “${model.name}”.`, 'ok');
+    refreshModels();
+  } catch (err) {
+    console.error(err);
+    setStatus(status, `Couldn’t remove the edge loops: ${err.message}`, 'error');
     button.disabled = false;
   }
 }

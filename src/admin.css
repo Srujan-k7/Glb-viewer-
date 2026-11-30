@@ -102,10 +102,14 @@ input[type='email'], input[type='password'], input[type='text'] {
 .upload { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .upload input[type='file'] { flex: 1 1 220px; min-width: 0; color: var(--muted); }
 .upload input[type='text'] { flex: 1 1 180px; width: auto; }
+.file-field { flex: 1 1 220px; min-width: 0; display: grid; gap: 4px; }
+.file-field span { color: var(--muted); font-size: 12px; }
+.file-field input[type='file'] { width: 100%; color: var(--muted); }
 
 .status { min-height: 1.4em; margin-top: 10px; font-size: 13px; }
 .status.error { color: var(--danger); }
 .status.ok { color: var(--ok); }
+.status.warn { color: var(--key); }
 
 .list { list-style: none; margin-top: 8px; border-top: 1px solid var(--line); }
 .list li {
@@ -128,6 +132,8 @@ input[type='email'], input[type='password'], input[type='text'] {
 .list .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .meta { color: var(--muted); font-size: 12px; }
 .list .empty { color: var(--muted); justify-content: center; }
+.list .edge-tag { color: var(--key); }
+.row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 .list .num {
   flex: none;

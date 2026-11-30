@@ -22,6 +22,7 @@ create table if not exists public.models (
   path           text not null unique,              -- object path in the "models" bucket
   size_bytes     bigint not null check (size_bytes > 0 and size_bytes <= 52428800),
   thumbnail_path text,                              -- filled in later (gallery thumbnails)
+  topology_path  text,                              -- optional "<uuid>.edges.glb" (edge loops from an .obj)
   owner_id       uuid not null default auth.uid() references auth.users (id),
   created_at     timestamptz not null default now()
 );
@@ -39,7 +40,7 @@ create table if not exists public.reels (
 -- GRANT opens the door to the role; the RLS policies below decide which rows it can touch.
 grant select on public.models, public.reels to anon, authenticated;
 grant insert, delete on public.models, public.reels to authenticated;
-grant update (thumbnail_path) on public.models to authenticated;  -- "Make thumbnail" only
+grant update (thumbnail_path, topology_path) on public.models to authenticated;  -- thumbnail / .obj buttons only
 grant execute on function public.is_admin() to anon, authenticated;
 
 -- 3. Row Level Security: everyone reads, only the admin writes ----------------------
@@ -102,3 +103,10 @@ create policy "Admin can see thumbnails" on storage.objects
 create policy "Admin can delete thumbnails" on storage.objects
   for delete to authenticated
   using (bucket_id = 'thumbnails' and (select public.is_admin()));
+
+-- 6. Edge loops (added later) ---------------------------------------------------------
+-- The admin page turns an optional .obj into "<uuid>.edges.glb" in the models bucket; the
+-- viewer draws those real quad/n-gon edges in Wireframe. For a project set up BEFORE this
+-- existed, run just these two lines (they do nothing on a fresh setup):
+alter table public.models add column if not exists topology_path text;
+grant update (topology_path) on public.models to authenticated;

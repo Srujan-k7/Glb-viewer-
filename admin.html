@@ -52,11 +52,15 @@
           <span class="muted" id="modelCount"></span>
         </div>
         <form class="upload" id="modelForm">
-          <input type="file" id="modelFile" accept=".glb,model/gltf-binary" required />
+          <label class="file-field"><span>Model (.glb)</span>
+            <input type="file" id="modelFile" accept=".glb,model/gltf-binary" required /></label>
+          <label class="file-field"><span>Edge loops (.obj, optional)</span>
+            <input type="file" id="objFile" accept=".obj" /></label>
           <input type="text" id="modelName" placeholder="Display name (optional)" maxlength="120" />
           <button class="btn primary" type="submit">Upload model</button>
         </form>
-        <p class="hint">.glb only, up to 50 MB.</p>
+        <p class="hint">.glb up to 50 MB. Optional .obj of the same model, exported without “Triangulate”:
+          Wireframe then shows its real quads and edge loops instead of triangles.</p>
         <p class="status" id="modelStatus" role="status"></p>
         <ul class="list" id="modelList"></ul>
       </section>

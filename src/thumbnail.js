@@ -85,14 +85,25 @@ function paintBackdrop(g, w, h) {
 }
 
 /**
- * Renders the model at `url` (object URL or public URL) and resolves a WebP Blob.
- * Throws if the model can't be loaded or has no geometry.
+ * Loads a .glb (object URL or public URL) for the admin tools: thumbnail and edge loops.
+ * The caller frees it with disposeGltf().
  */
-export async function renderThumbnail(url) {
+export async function loadGltf(url) {
   ctx ??= setup();
-  const { renderer, scene, key, ground, camera, loader } = ctx;
+  return ctx.loader.loadAsync(url);
+}
 
-  const gltf = await loader.loadAsync(url);
+export function disposeGltf(gltf) {
+  if (gltf) disposeObject(gltf.scene);
+}
+
+/**
+ * Renders a loaded model and resolves a WebP Blob. Throws if it has no geometry.
+ * It moves and poses the model, so run anything that needs its original placement first.
+ */
+export async function renderThumbnail(gltf) {
+  ctx ??= setup();
+  const { renderer, scene, key, ground, camera } = ctx;
   const model = gltf.scene;
   try {
     // First animation frame, so rigged models aren't caught in a bind pose.
@@ -158,6 +169,5 @@ export async function renderThumbnail(url) {
     return blob;
   } finally {
     scene.remove(model);
-    disposeObject(model);
   }
 }

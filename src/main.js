@@ -73,6 +73,8 @@ let surfaceMode = 'textured'; // 'textured' | 'clay' | 'normals' | null (wirefra
 let showWire = false; // wireframe on its own, or as an overlay on the surface mode
 let loadId = 0;
 let sceneScale = 1; // largest model dimension; lights, grid and shadows scale with it
+let edgeLines = null; // the model's real polygon edges (from its .obj edges file), or null
+let edgeStats = null; // { quads, tris, ngons, edges } from the edges file
 const originalMaterials = new Map(); // mesh -> original material (or array)
 const overrideCache = new Map(); // original material -> { wireframe, clay, normals }
 const modelStats = { meshes: 0, vertices: 0, triangles: 0, materials: 0, fileSize: 0 };
@@ -99,17 +101,31 @@ function showEmpty(title, hint = '') {
   dropEl.classList.remove('hidden');
 }
 
-/** Single entry point for loading any model URL. Resolves true when the model is shown. */
-async function loadModel(url, fileSize = 0, name = '') {
+/**
+ * Single entry point for loading any model URL. `edgesUrl` is the model's optional edges file
+ * (real quad/n-gon edges, made in admin from an .obj); if it fails, the model still shows.
+ * Resolves true when the model is shown.
+ */
+async function loadModel(url, fileSize = 0, name = '', edgesUrl = null) {
   const id = ++loadId;
   loadingEl.style.display = 'block';
   try {
-    const gltf = await loader.loadAsync(url);
+    const [gltf, edgesGltf] = await Promise.all([
+      loader.loadAsync(url),
+      edgesUrl
+        ? loader.loadAsync(edgesUrl).catch((err) => {
+            console.warn('Edge loops couldn’t be loaded; using the triangle wireframe', err);
+            return null;
+          })
+        : null,
+    ]);
     if (id !== loadId) {
-      disposeObject(gltf.scene); // a newer load superseded this one
+      // a newer load superseded this one
+      disposeObject(gltf.scene);
+      takeEdges(edgesGltf)?.lines.geometry.dispose();
       return false;
     }
-    setModel(gltf, fileSize);
+    setModel(gltf, fileSize, edgesGltf);
     modelNameEl.textContent = name.replace(/\.glb$/i, '');
     return true;
   } catch (err) {
@@ -148,6 +164,11 @@ function clearModel() {
   model.traverse((o) => {
     if (o.isMesh) o.material = originalMaterials.get(o);
   });
+  if (edgeLines) {
+    edgeLines.geometry.dispose(); // edgeMaterial is shared and kept
+    edgeLines = null;
+    edgeStats = null;
+  }
   disposeObject(model);
   // Override materials share textures with the originals (already disposed) — dispose materials only.
   overrideCache.forEach((set) => Object.values(set).forEach((m) => m.dispose()));
@@ -157,7 +178,31 @@ function clearModel() {
 }
 
 // ---------- Model setup ----------
-function setModel(gltf, fileSize) {
+/**
+ * Takes the line geometry out of a loaded edges file and frees the rest.
+ * Returns { lines, stats } (lines use the shared edgeMaterial) or null.
+ */
+function takeEdges(edgesGltf) {
+  if (!edgesGltf) return null;
+  let src = null;
+  edgesGltf.scene.updateMatrixWorld(true);
+  edgesGltf.scene.traverse((o) => {
+    if (o.isLineSegments && !src) src = o;
+  });
+  edgesGltf.scene.traverse((o) => {
+    [o.material].flat().forEach((m) => m?.dispose());
+    if (o.geometry && o !== src) o.geometry.dispose();
+  });
+  if (!src) return null;
+  const lines = new THREE.LineSegments(src.geometry, edgeMaterial);
+  lines.applyMatrix4(src.matrixWorld);
+  lines.name = 'edge-loops';
+  let stats = null;
+  for (let o = src; o && !stats; o = o.parent) stats = o.userData?.topology ?? null;
+  return { lines, stats };
+}
+
+function setModel(gltf, fileSize, edgesGltf = null) {
   clearModel();
   model = gltf.scene;
 
@@ -182,6 +227,17 @@ function setModel(gltf, fileSize) {
 
   scene.add(model);
   frameModel(model);
+
+  // Edge loops ride along as a child, so framing's offset applies to them too. An .obj can't
+  // follow skinning or animation, so animated models keep the triangle wireframe.
+  const edges = takeEdges(edgesGltf);
+  if (edges && !gltf.animations.length) {
+    edgeLines = edges.lines;
+    edgeStats = edges.stats;
+    model.add(edgeLines);
+  } else if (edges) {
+    edges.lines.geometry.dispose();
+  }
   applyViewMode();
 
   if (gltf.animations.length) {
@@ -269,37 +325,55 @@ function overridesFor(m) {
   return set;
 }
 
-/** Puts the surface material on every mesh (or the wireframe material when no surface is selected). */
+/**
+ * Puts the surface material on every mesh (or the wireframe material when no surface is selected).
+ * With edge loops, Wireframe shows edgeLines instead: alone, the meshes are drawn invisibly so
+ * the model keeps its ground shadow; over a surface, the lines draw in the same pass.
+ */
 function applyViewMode() {
   if (!model) return;
-  const mode = surfaceMode ?? 'wireframe';
+  if (edgeLines) edgeLines.visible = showWire;
+  const mode = surfaceMode ?? (edgeLines ? 'hidden' : 'wireframe');
   model.traverse((o) => {
     if (!o.isMesh) return;
     const orig = originalMaterials.get(o);
     if (mode === 'textured') {
       o.material = orig;
-      return;
+    } else if (mode === 'hidden') {
+      o.material = Array.isArray(orig) ? orig.map(() => shadowOnly) : shadowOnly;
+    } else {
+      o.material = Array.isArray(orig) ? orig.map((m) => overridesFor(m)[mode]) : overridesFor(orig)[mode];
     }
-    o.material = Array.isArray(orig) ? orig.map((m) => overridesFor(m)[mode]) : overridesFor(orig)[mode];
   });
 }
 
-// Wireframe drawn over a surface mode in a second render pass (see render()).
-// Lines are pulled slightly towards the camera so they win the depth test against
-// the triangles they sit on.
+// Lines are pulled slightly towards the camera so they win the depth test against the
+// triangles they sit on (used by both wireframe overlays below).
+function pullTowardsCamera(shader) {
+  shader.vertexShader = shader.vertexShader.replace(
+    '#include <project_vertex>',
+    '#include <project_vertex>\n  gl_Position.z -= 0.0005 * gl_Position.w;'
+  );
+}
+
+// Triangle wireframe drawn over a surface mode in a second render pass (see render()).
 const wireOverlay = new THREE.MeshBasicMaterial({
   color: 0x4fc3f7,
   wireframe: true,
   side: THREE.DoubleSide,
   toneMapped: false
 });
-wireOverlay.onBeforeCompile = (shader) => {
-  shader.vertexShader = shader.vertexShader.replace(
-    '#include <project_vertex>',
-    '#include <project_vertex>\n  gl_Position.z -= 0.0005 * gl_Position.w;'
-  );
-};
+wireOverlay.onBeforeCompile = pullTowardsCamera;
 wireOverlay.customProgramCacheKey = () => 'wire-overlay';
+
+// Edge loops (real quad/n-gon edges). Shared by every model and kept for the app's lifetime,
+// like wireOverlay; only each model's line geometry is disposed in clearModel().
+const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x4fc3f7, toneMapped: false });
+edgeMaterial.onBeforeCompile = pullTowardsCamera;
+edgeMaterial.customProgramCacheKey = () => 'edge-lines';
+
+// "Wireframe only" with edge loops: an invisible model that still casts its shadow.
+const shadowOnly = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 
 // ---------- Lighting & background ----------
 const $ = (id) => document.getElementById(id);
@@ -588,6 +662,12 @@ function updatePerf() {
     ['Meshes', fmt(modelStats.meshes)],
     ['Vertices', fmt(modelStats.vertices)],
     ['Triangles', fmt(modelStats.triangles)],
+    ...(edgeStats
+      ? [
+          ['Quads / tris / n-gons', `${fmt(edgeStats.quads)} / ${fmt(edgeStats.tris)} / ${fmt(edgeStats.ngons)}`],
+          ['Edges', fmt(edgeStats.edges)],
+        ]
+      : []),
     ['Materials', modelStats.materials],
     ['File size', modelStats.fileSize ? (modelStats.fileSize / 1048576).toFixed(2) + ' MB' : '-']
   ];
@@ -602,7 +682,8 @@ renderer.info.autoReset = false; // reset once per frame so perf stats include b
 function render() {
   renderer.info.reset();
   renderer.render(scene, camera);
-  if (!model || !showWire || !surfaceMode) return;
+  // Edge loops draw in the main pass; the overlay pass is only for the triangle wireframe.
+  if (!model || !showWire || !surfaceMode || edgeLines) return;
 
   // Overlay pass: draw only the model with the wireframe material, keeping pass 1's colour
   // and depth. Hide helpers, skip the background, and don't redraw the shadow map.
@@ -640,10 +721,10 @@ async function loadContent() {
   }
 
   loadingEl.style.display = 'block';
-  const [modelRes] = await Promise.all([
-    supabase.from('models').select('name, path, size_bytes').eq('id', id).maybeSingle(),
-    loadReels(),
-  ]);
+  const fetchModel = (columns) => supabase.from('models').select(columns).eq('id', id).maybeSingle();
+  let [modelRes] = await Promise.all([fetchModel('name, path, size_bytes, topology_path'), loadReels()]);
+  // A database without the edge-loops migration yet: still show the model.
+  if (modelRes.error?.message?.includes('topology_path')) modelRes = await fetchModel('name, path, size_bytes');
   loadingEl.style.display = 'none';
 
   const entry = modelRes.data;
@@ -653,7 +734,8 @@ async function loadContent() {
     return;
   }
   document.title = `${entry.name} · GLB Viewer`;
-  loadModel(publicUrl(MODELS_BUCKET, entry.path), entry.size_bytes, entry.name);
+  const edgesUrl = entry.topology_path ? publicUrl(MODELS_BUCKET, entry.topology_path) : null;
+  loadModel(publicUrl(MODELS_BUCKET, entry.path), entry.size_bytes, entry.name, edgesUrl);
 }
 
 // ---------- Start ----------

@@ -43,6 +43,7 @@ src/thumbnail.js admin-only loadGltf(url) / renderThumbnail(gltf) → 800×600 W
 src/edgeLoops.js admin-only makeEdgeFile(objFile, gltf): .obj → aligned lines-only "<uuid>.edges.glb"
 src/objEdges.js  parseObjEdges(text): unique polygon edges + quad/tri/n-gon counts (pure; runs in objEdges.worker.js)
 supabase/setup.sql  tables, RLS, buckets, storage policies; admin UUID lives only in is_admin()
+public/favicon.png  site icon (512×512), linked from all three pages; public/ is copied to dist/ as-is
 vite.config.js   multi-page build inputs
 .claude/skills/  implement-feature (how to plan, build, check and hand over a change: follow it for
                  every feature) and test-locally (browser tests against scripts/mock_supabase.py)
